@@ -194,7 +194,7 @@ watch(
 // 监听渲染模式变化
 watch(
   renderMode,
-  async (newMode, oldMode) => {
+  async (newMode) => {
     if (!isLoaded.value) return
     
     await nextTick()

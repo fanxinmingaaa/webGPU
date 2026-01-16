@@ -45,7 +45,9 @@ export function useImageProcessor(ctx: WebGPUContext) {
 
   // 中间纹理（用于滤镜链）
   let tempTextures: GPUTexture[] = []
-  let paramsBuffer: GPUBuffer | null = null
+  // 为每个滤镜创建独立的参数 buffer，避免 writeBuffer 覆盖问题
+  let paramsBuffers: GPUBuffer[] = []
+  const MAX_FILTERS = 16
 
   function createBindGroupLayout(): GPUBindGroupLayout {
     return ctx.device.createBindGroupLayout({
@@ -147,15 +149,20 @@ export function useImageProcessor(ctx: WebGPUContext) {
       createStorageTexture(imageBitmap.width, imageBitmap.height),
     ]
 
-    // 创建参数 buffer
-    paramsBuffer = ctx.device.createBuffer({
-      size: 16, // 对齐到 16 字节
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    })
+    // 创建多个参数 buffer（每个滤镜一个，避免 writeBuffer 覆盖问题）
+    paramsBuffers = []
+    for (let i = 0; i < MAX_FILTERS; i++) {
+      paramsBuffers.push(
+        ctx.device.createBuffer({
+          size: 16, // 对齐到 16 字节
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        })
+      )
+    }
   }
 
   function applyFilterChain(filterChain: FilterNode[]): GPUTexture | null {
-    if (!sourceTexture.value || !outputTexture.value || !paramsBuffer) {
+    if (!sourceTexture.value || !outputTexture.value || paramsBuffers.length === 0) {
       return null
     }
 
@@ -180,7 +187,8 @@ export function useImageProcessor(ctx: WebGPUContext) {
       const isLast = i === enabledFilters.length - 1
       const currentOutput = isLast ? outputTexture.value : tempTextures[tempIndex % 2]
 
-      // 更新参数
+      // 使用独立的参数 buffer（避免 writeBuffer 覆盖问题）
+      const paramsBuffer = paramsBuffers[i % MAX_FILTERS]
       ctx.queue.writeBuffer(paramsBuffer, 0, new Float32Array([filter.intensity]))
 
       // 创建 bind group
@@ -218,12 +226,12 @@ export function useImageProcessor(ctx: WebGPUContext) {
     sourceTexture.value?.destroy()
     outputTexture.value?.destroy()
     tempTextures.forEach(t => t.destroy())
-    paramsBuffer?.destroy()
+    paramsBuffers.forEach(b => b.destroy())
 
     sourceTexture.value = null
     outputTexture.value = null
     tempTextures = []
-    paramsBuffer = null
+    paramsBuffers = []
   }
 
   function getSourceTexture(): GPUTexture | null {

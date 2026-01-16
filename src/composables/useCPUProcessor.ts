@@ -153,7 +153,8 @@ export function useCPUProcessor() {
     }
   }
 
-  // 模糊 (3x3 高斯)
+  // 模糊 (3x3 高斯) - 与 GPU shader 保持一致
+  // GPU: result = mix(original, blurred, intensity)
   function applyBlur(data: ImageData, intensity: number): void {
     if (intensity === 0) return
     const copy = new Uint8ClampedArray(data.data)
@@ -161,13 +162,16 @@ export function useCPUProcessor() {
     const h = data.height
     const kernel = [1/16, 2/16, 1/16, 2/16, 4/16, 2/16, 1/16, 2/16, 1/16]
 
-    for (let y = 1; y < h - 1; y++) {
-      for (let x = 1; x < w - 1; x++) {
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
         let r = 0, g = 0, b = 0
         let ki = 0
         for (let dy = -1; dy <= 1; dy++) {
           for (let dx = -1; dx <= 1; dx++) {
-            const idx = ((y + dy) * w + (x + dx)) * 4
+            // 使用 clamp 处理边界，与 GPU 一致
+            const sy = Math.max(0, Math.min(h - 1, y + dy))
+            const sx = Math.max(0, Math.min(w - 1, x + dx))
+            const idx = (sy * w + sx) * 4
             r += copy[idx] * kernel[ki]
             g += copy[idx + 1] * kernel[ki]
             b += copy[idx + 2] * kernel[ki]
@@ -182,7 +186,8 @@ export function useCPUProcessor() {
     }
   }
 
-  // 锐化
+  // 锐化 - 与 GPU shader 保持一致
+  // GPU: sharpened = clamp(sharpened, 0, 1), result = mix(original, sharpened, intensity)
   function applySharpen(data: ImageData, intensity: number): void {
     if (intensity === 0) return
     const copy = new Uint8ClampedArray(data.data)
@@ -190,13 +195,16 @@ export function useCPUProcessor() {
     const h = data.height
     const kernel = [0, -1, 0, -1, 5, -1, 0, -1, 0]
 
-    for (let y = 1; y < h - 1; y++) {
-      for (let x = 1; x < w - 1; x++) {
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
         let r = 0, g = 0, b = 0
         let ki = 0
         for (let dy = -1; dy <= 1; dy++) {
           for (let dx = -1; dx <= 1; dx++) {
-            const idx = ((y + dy) * w + (x + dx)) * 4
+            // 使用 clamp 处理边界，与 GPU 一致
+            const sy = Math.max(0, Math.min(h - 1, y + dy))
+            const sx = Math.max(0, Math.min(w - 1, x + dx))
+            const idx = (sy * w + sx) * 4
             r += copy[idx] * kernel[ki]
             g += copy[idx + 1] * kernel[ki]
             b += copy[idx + 2] * kernel[ki]
@@ -204,14 +212,19 @@ export function useCPUProcessor() {
           }
         }
         const idx = (y * w + x) * 4
-        data.data[idx] = clamp(copy[idx] + (r - copy[idx]) * intensity)
-        data.data[idx + 1] = clamp(copy[idx + 1] + (g - copy[idx + 1]) * intensity)
-        data.data[idx + 2] = clamp(copy[idx + 2] + (b - copy[idx + 2]) * intensity)
+        // 先 clamp 锐化结果，再与原图混合（与 GPU 一致）
+        const sharpR = clamp(r)
+        const sharpG = clamp(g)
+        const sharpB = clamp(b)
+        data.data[idx] = clamp(copy[idx] + (sharpR - copy[idx]) * intensity)
+        data.data[idx + 1] = clamp(copy[idx + 1] + (sharpG - copy[idx + 1]) * intensity)
+        data.data[idx + 2] = clamp(copy[idx + 2] + (sharpB - copy[idx + 2]) * intensity)
       }
     }
   }
 
-  // 边缘检测
+  // 边缘检测 - 与 GPU shader 保持一致
+  // GPU: edge = clamp(magnitude, 0, 1), result = mix(original, edge, intensity)
   function applyEdgeDetection(data: ImageData, intensity: number): void {
     if (intensity === 0) return
     const copy = new Uint8ClampedArray(data.data)
@@ -220,35 +233,48 @@ export function useCPUProcessor() {
     const sobelX = [-1, 0, 1, -2, 0, 2, -1, 0, 1]
     const sobelY = [-1, -2, -1, 0, 0, 0, 1, 2, 1]
 
-    for (let y = 1; y < h - 1; y++) {
-      for (let x = 1; x < w - 1; x++) {
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
         let gxR = 0, gxG = 0, gxB = 0
         let gyR = 0, gyG = 0, gyB = 0
         let ki = 0
         for (let dy = -1; dy <= 1; dy++) {
           for (let dx = -1; dx <= 1; dx++) {
-            const idx = ((y + dy) * w + (x + dx)) * 4
-            gxR += copy[idx] * sobelX[ki]
-            gxG += copy[idx + 1] * sobelX[ki]
-            gxB += copy[idx + 2] * sobelX[ki]
-            gyR += copy[idx] * sobelY[ki]
-            gyG += copy[idx + 1] * sobelY[ki]
-            gyB += copy[idx + 2] * sobelY[ki]
+            // 使用 clamp 处理边界，与 GPU 一致
+            const sy = Math.max(0, Math.min(h - 1, y + dy))
+            const sx = Math.max(0, Math.min(w - 1, x + dx))
+            const idx = (sy * w + sx) * 4
+            // 转换到 0-1 范围进行计算，与 GPU 一致
+            const r = copy[idx] / 255.0
+            const g = copy[idx + 1] / 255.0
+            const b = copy[idx + 2] / 255.0
+            gxR += r * sobelX[ki]
+            gxG += g * sobelX[ki]
+            gxB += b * sobelX[ki]
+            gyR += r * sobelY[ki]
+            gyG += g * sobelY[ki]
+            gyB += b * sobelY[ki]
             ki++
           }
         }
         const idx = (y * w + x) * 4
-        const edgeR = Math.sqrt(gxR * gxR + gyR * gyR)
-        const edgeG = Math.sqrt(gxG * gxG + gyG * gyG)
-        const edgeB = Math.sqrt(gxB * gxB + gyB * gyB)
-        data.data[idx] = clamp(copy[idx] + (edgeR - copy[idx]) * intensity)
-        data.data[idx + 1] = clamp(copy[idx + 1] + (edgeG - copy[idx + 1]) * intensity)
-        data.data[idx + 2] = clamp(copy[idx + 2] + (edgeB - copy[idx + 2]) * intensity)
+        // 计算 magnitude 并 clamp 到 0-1（与 GPU 一致）
+        const edgeR = Math.min(1.0, Math.sqrt(gxR * gxR + gyR * gyR))
+        const edgeG = Math.min(1.0, Math.sqrt(gxG * gxG + gyG * gyG))
+        const edgeB = Math.min(1.0, Math.sqrt(gxB * gxB + gyB * gyB))
+        // mix(original, edge, intensity)
+        const origR = copy[idx] / 255.0
+        const origG = copy[idx + 1] / 255.0
+        const origB = copy[idx + 2] / 255.0
+        data.data[idx] = clamp((origR + (edgeR - origR) * intensity) * 255.0)
+        data.data[idx + 1] = clamp((origG + (edgeG - origG) * intensity) * 255.0)
+        data.data[idx + 2] = clamp((origB + (edgeB - origB) * intensity) * 255.0)
       }
     }
   }
 
-  // 浮雕
+  // 浮雕 - 与 GPU shader 保持一致
+  // GPU: embossed = clamp(embossed + 0.5, 0, 1), result = mix(original, embossed, intensity)
   function applyEmboss(data: ImageData, intensity: number): void {
     if (intensity === 0) return
     const copy = new Uint8ClampedArray(data.data)
@@ -256,26 +282,35 @@ export function useCPUProcessor() {
     const h = data.height
     const kernel = [-2, -1, 0, -1, 1, 1, 0, 1, 2]
 
-    for (let y = 1; y < h - 1; y++) {
-      for (let x = 1; x < w - 1; x++) {
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
         let r = 0, g = 0, b = 0
         let ki = 0
         for (let dy = -1; dy <= 1; dy++) {
           for (let dx = -1; dx <= 1; dx++) {
-            const idx = ((y + dy) * w + (x + dx)) * 4
-            r += copy[idx] * kernel[ki]
-            g += copy[idx + 1] * kernel[ki]
-            b += copy[idx + 2] * kernel[ki]
+            // 使用 clamp 处理边界，与 GPU 一致
+            const sy = Math.max(0, Math.min(h - 1, y + dy))
+            const sx = Math.max(0, Math.min(w - 1, x + dx))
+            const idx = (sy * w + sx) * 4
+            // 在 0-1 范围计算，与 GPU 一致
+            r += (copy[idx] / 255.0) * kernel[ki]
+            g += (copy[idx + 1] / 255.0) * kernel[ki]
+            b += (copy[idx + 2] / 255.0) * kernel[ki]
             ki++
           }
         }
         const idx = (y * w + x) * 4
-        const embR = clamp(r + 128)
-        const embG = clamp(g + 128)
-        const embB = clamp(b + 128)
-        data.data[idx] = copy[idx] + (embR - copy[idx]) * intensity
-        data.data[idx + 1] = copy[idx + 1] + (embG - copy[idx + 1]) * intensity
-        data.data[idx + 2] = copy[idx + 2] + (embB - copy[idx + 2]) * intensity
+        // 加 0.5 偏移并 clamp（与 GPU 一致）
+        const embR = Math.max(0, Math.min(1, r + 0.5))
+        const embG = Math.max(0, Math.min(1, g + 0.5))
+        const embB = Math.max(0, Math.min(1, b + 0.5))
+        // mix(original, embossed, intensity)
+        const origR = copy[idx] / 255.0
+        const origG = copy[idx + 1] / 255.0
+        const origB = copy[idx + 2] / 255.0
+        data.data[idx] = clamp((origR + (embR - origR) * intensity) * 255.0)
+        data.data[idx + 1] = clamp((origG + (embG - origG) * intensity) * 255.0)
+        data.data[idx + 2] = clamp((origB + (embB - origB) * intensity) * 255.0)
       }
     }
   }
